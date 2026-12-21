@@ -9739,7 +9739,116 @@ end
 
     getgenv().Wallbang = Wallbang
 end)()
+;(function()
+    local function log(...) warn("[Syphon]", ...) end
 
+    local bypassArmed = false
+
+    local function armAdonisBypass()
+        local getType = typeof or type
+        local hasHookfunction = getType(hookfunction) == "function"
+        local hasNewcclosure  = getType(newcclosure) == "function"
+        local hasIshooked     = getType(isfunctionhooked) == "function"
+        local hasGetgc        = getType(getgc) == "function"
+
+        local rawgetFn = rawget
+        local debug_info = debug.info or (debug.getinfo and function(f, what)
+            local di = debug.getinfo(f, what)
+            if not di then return nil end
+            return di.source, di.currentline, di.name, di.nparams
+        end)
+
+        local function findDetected()
+            if not hasGetgc then return nil end
+            local ok, gc = pcall(getgc, true)
+            if not ok or not gc then return nil end
+            local n = #gc
+            local i = 1
+            while i <= n do
+                local v = gc[i]
+                if getType(v) == "table" then
+                    local d = rawgetFn(v, "Detected")
+                    if getType(d) == "function" then
+                        if rawgetFn(v, "Detectors") ~= nil
+                           and rawgetFn(v, "AddDetector") ~= nil then
+                            return d
+                        end
+                    end
+                end
+                if i % 128 == 0 then task.wait(0.05) end
+                i += 1
+            end
+            return nil
+        end
+
+        local detected, attempt = nil, 0
+        while not detected and attempt < 40 do
+            attempt += 1
+            local ok, d = pcall(findDetected)
+            if ok and d then
+                detected = d
+            else
+                if attempt % 5 == 0 then log("Detected not found, attempt", attempt) end
+                task.wait(2)
+            end
+        end
+
+        if not detected then
+            log("Detected not found — bypass not armed")
+            return false
+        end
+
+        local g_s, g_l, g_a, g_n
+        pcall(function()
+            g_s, g_l, g_a, g_n = debug_info(detected, "slan")
+        end)
+
+        if not (hasHookfunction and hasNewcclosure) then
+            log("hookfunction/newcclosure unavailable")
+            return false
+        end
+
+        if hasIshooked and isfunctionhooked(detected) then
+            bypassArmed = true
+            log("Detected already hooked — bypass active")
+            return true
+        end
+
+        local noop = newcclosure(function() return true end)
+
+        if not pcall(hookfunction, detected, noop) then
+            log("hookfunction(Detected) failed")
+            return false
+        end
+
+        local transparent = true
+        pcall(function()
+            local s2, l2, a2, n2 = debug_info(detected, "slan")
+            transparent = (s2 == g_s and l2 == g_l and a2 == g_a and n2 == g_n)
+        end)
+
+        if not transparent then
+            log("non-transparent hookfunction — restoring")
+            pcall(restorefunction, detected)
+            return false
+        end
+
+        bypassArmed = true
+        log("Adonis bypass armed | attempt=", attempt)
+        return true
+    end
+
+    local function enable()
+        if bypassArmed then return true end
+        return armAdonisBypass()
+    end
+
+    getgenv().zhdBypassEnable = enable
+
+    if getgenv().zhdBypassEnabled ~= false then
+        task.spawn(enable)
+    end
+end)()
 buildSilentAim()   -- first of everything, before any other feature or script touches the gun module
 askDevice(function()
 	runSpinner(function() buildHub() end)
