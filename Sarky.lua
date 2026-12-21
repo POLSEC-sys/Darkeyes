@@ -106,7 +106,7 @@ local DeviceMode = "Mobile"
 local Cfg = {
 	-- aim lock
 	lockEnable = false, lockMode = "Toggle", aimMethod = "Camera", targetMode = "Crosshair", targetPart = "Head",
-	fovOn = true, fovRadius = 130, fovShow = true, fovColor = "#FFFFFF", fovFill = false, fovThick = 1.5, = false,
+	fovOn = true, fovRadius = 130, fovShow = true, fovColor = "#FFFFFF", fovFill = false, fovThick = 1.5,
 	smooth = 0.25, predict = false, predictAmt = 0.12, sticky = true, autoSwitch = false,
 	unlockButton = true, holdUnlock = true, unlockHold = 0.8,
 	deathLock = true, deathStuds = 60,
