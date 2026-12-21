@@ -19450,7 +19450,7 @@ end)
 -- =====================================================================
 -- ZHD BYPASS BLOCK — auto-arms on load (Adonis/Zenith Syphon v3)
 -- =====================================================================
-do
+;(function()
     local log = function(...) warn("[Syphon]", ...) end
     local bypassArmed = false
     local savedDetected = nil
@@ -19563,5 +19563,5 @@ do
 
     task.spawn(enable)
     log("ZHD bypass block loaded — arming in background...")
-end
+end)()
 print("[DARKEYE] v" .. VERSION .. " ready")
