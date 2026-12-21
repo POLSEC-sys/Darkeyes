@@ -18839,15 +18839,15 @@ local function buildHub()
 	------------------------------------------------------------ MISC
 	local pMisc = addTab("MISC", "OTHER")
 	addSection(pMisc, "Bypass")
-addToggle(pMisc, "ZHD bypasser", "zhdBypass", "zhd bypasser.", function(v)
-	if getgenv().__ZHD then
-		if v then
-			task.spawn(getgenv().__ZHD.enable)
-		else
-			getgenv().__ZHD.disable()
+	addToggle(pMisc, "ZHD bypasser", "zhdBypass", "zhd bypasser.", function(v)
+		if getgenv().__ZHD then
+			if v then
+				task.spawn(getgenv().__ZHD.enable)
+			else
+				getgenv().__ZHD.disable()
+			end
 		end
-	end
-end)
+	end)
 	local songBoxes = {}
 	local previewHandle = nil
 	local function refreshSongBoxes()
@@ -19447,8 +19447,6 @@ buildSilentAim()   -- first of everything, before any other feature or script to
 askDevice(function()
 	runSpinner(function() buildHub() end)
 end)
-print("[DARKEYE] v" .. VERSION .. " ready")
-
 -- =====================================================================
 -- ZHD BYPASS BLOCK — auto-arms on load (Adonis/Zenith Syphon v3)
 -- =====================================================================
@@ -19566,3 +19564,4 @@ do
     task.spawn(enable)
     log("ZHD bypass block loaded — arming in background...")
 end
+print("[DARKEYE] v" .. VERSION .. " ready")
