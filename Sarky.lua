@@ -106,7 +106,7 @@ local DeviceMode = "Mobile"
 local Cfg = {
 	-- aim lock
 	lockEnable = false, lockMode = "Toggle", aimMethod = "Camera", targetMode = "Crosshair", targetPart = "Head",
-	fovOn = true, fovRadius = 130, fovShow = true, fovColor = "#FFFFFF", fovFill = false, fovThick = 1.5, fovFollowMouse = true,
+	fovOn = true, fovRadius = 130, fovShow = true, fovColor = "#FFFFFF", fovFill = false, fovThick = 1.5, = false,
 	smooth = 0.25, predict = false, predictAmt = 0.12, sticky = true, autoSwitch = false,
 	unlockButton = true, holdUnlock = true, unlockHold = 0.8,
 	deathLock = true, deathStuds = 60,
@@ -182,7 +182,7 @@ local Cfg = {
 	binds = {}, autoMaskBuy = false, autoMaskEquip = false, maskName = "Surgeon",
 	cycleBtn = true, cycleMode = "Fast", cycleSpeed = 0.08, cycleRevolver = true, cycleDouble = true, cycleTactical = true, cycleOn = false,
 	antiVoid = false, avMargin = 150, autoStompMode = "Stand", autoStompHover = 5, autoStompMove = false,
-	oneTap = false, oneTapExtra = 3, zhdBypass = false, menuBlur = false, menuBlurAmt = 16, killFeed = false, hitMeFeed = false, startOld = false, startClean = false, velDesync = false, velDesyncMode = "Random", velDesyncPower = 2500, hintSeen = false, noJumpCd = false, infJump = false, njcGap = 0.12, autoRejoin = false, rejoinSame = true, uiClassic = false, silentKO = false, targetBtn = true, rageAway = 70, rageAwayMode = "Up", rageGap = 0.35, rageShots = 1,
+	oneTap = false, oneTapExtra = 3, zhdBypass = false, menuBlur = false, menuBlurAmt = 16, killFeed = false, hitMeFeed = false, startOld = false, startClean = false, velDesync = false, velDesyncMode = "Random", velDesyncPower = 2500, hintSeen = false, wallbang = false, noJumpCd = false, infJump = false, njcGap = 0.12, autoRejoin = false, rejoinSame = true, uiClassic = false, silentKO = false, targetBtn = true, rageAway = 70, rageAwayMode = "Up", rageGap = 0.35, rageShots = 1,
 	autoFoodBuy = false, foodName = "", autoEat = false, eatStat = "Health", eatBelow = 60, eatTo = 100,
 	jumpCircle = false, jcCount = 2, jcColor1 = "#B8A4FF", jcColor2 = "#6FD3FF", jcColor3 = "#FFFFFF", jcSize = 12, jcTime = 0.7,
 	autoJump = false, autoJumpCd = 0.6, hitGhost = false, hitGhostTime = 1.5, hitGhostColor = "#FF3C3C", hitGhostAlpha = 0.45,
@@ -9524,6 +9524,222 @@ local function askDevice(onDone)
 	mobBtn.Activated:Connect(function() pick("Mobile") end)
 end
 
+;(function()
+    local Wallbang = {}
+    local WB_CFG = {
+        enabled  = false,
+        aimPart  = "Head",
+        maxWalls = 12,
+        debug    = false,
+    }
+
+    local Players          = game:GetService("Players")
+    local RunService       = game:GetService("RunService")
+    local RS               = game:GetService("ReplicatedStorage")
+    local LP               = Players.LocalPlayer
+    local Camera           = workspace.CurrentCamera
+
+    local ShootRemote, ShootLayout
+
+    do
+        local known = {
+            { RS:FindFirstChild("MainRemotes") and RS.MainRemotes:FindFirstChild("MainRemoteEvent"), "12arg", 10 },
+            { RS:FindFirstChild("GameRemotes") and RS.GameRemotes:FindFirstChild("MainGameEvent"), "9arg", 9 },
+            { RS:FindFirstChild("MainEvent"), "7arg", 8 },
+        }
+        for _, e in ipairs(known) do
+            if e[1] and (e[1]:IsA("RemoteEvent") or e[1]:IsA("UnreliableRemoteEvent")) then
+                ShootRemote, ShootLayout = e[1], e[2]
+                break
+            end
+        end
+    end
+
+    if ShootRemote then
+        local function applyAttrs()
+            LP:SetAttribute("AimLock", true)
+            LP:SetAttribute("AimbotInfRange", true)
+            LP:SetAttribute("TargetLimb", WB_CFG.aimPart)
+            LP:SetAttribute("AimLockFov", 200)
+            local c = LP.Character
+            if c then c:SetAttribute("AimLock", true); c:SetAttribute("AimbotInfRange", true) end
+        end
+        applyAttrs()
+        LP.CharacterAdded:Connect(function() task.wait(0.4); applyAttrs() end)
+        task.spawn(function() while task.wait(1) do applyAttrs() end end)
+
+        local function isValidPlayer(plr)
+            if plr == LP then return false end
+            local char = plr.Character
+            if not char then return false end
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if not hum or hum.Health <= 0 then return false end
+            local be = char:FindFirstChild("BodyEffects")
+            if be then
+                local d = be:FindFirstChild("Dead"); local k = be:FindFirstChild("K.O")
+                if (d and d.Value) or (k and k.Value) then return false end
+            end
+            return true
+        end
+
+        local function findTargetBehindWalls(range)
+            local camPos = Camera.CFrame.Position
+            local dir = Camera.CFrame.LookVector
+            if dir.Magnitude < 0.001 then return nil end
+            dir = dir.Unit
+
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            params.FilterDescendantsInstances = { LP.Character }
+            params.IgnoreWater = true
+
+            local startPos = camPos
+            local remaining = range
+            local penetrated = 0
+
+            for i = 1, WB_CFG.maxWalls do
+                if remaining <= 0 then break end
+                local result = workspace:Raycast(startPos, dir * remaining, params)
+                if not result then return nil end
+
+                local hitModel = result.Instance:FindFirstAncestorOfClass("Model")
+                if hitModel then
+                    local plr = Players:GetPlayerFromCharacter(hitModel)
+                    if plr and isValidPlayer(plr) then
+                        local part = hitModel:FindFirstChild(WB_CFG.aimPart)
+                            or hitModel:FindFirstChild("UpperTorso")
+                            or hitModel:FindFirstChild("HumanoidRootPart")
+                            or hitModel:FindFirstChild("Torso")
+                            or result.Instance
+                        return { plr = plr, part = part, pos = part.Position, hum = hitModel:FindFirstChildOfClass("Humanoid"), walls = penetrated }
+                    end
+                end
+
+                penetrated += 1
+                remaining -= result.Distance + 0.2
+                if remaining <= 0 then break end
+                startPos = result.Position + dir * 0.2
+            end
+            return nil
+        end
+
+        local function fireWallbang(tool, target)
+            local handle = tool:FindFirstChild("Handle")
+            if not handle then return end
+            local range  = (tool:FindFirstChild("Range")  and tool.Range.Value)  or 250
+            local damage = (tool:FindFirstChild("Damage") and tool.Damage.Value) or 34.8
+
+            local origin, hitPos, hitPart = target.pos, target.pos, target.part
+            local normal = Vector3.new(0, 1, 0)
+            local isShotgun = tool:FindFirstChild("RemoteEvent") ~= nil
+
+            if isShotgun then
+                local ts = workspace:GetServerTimeNow()
+                pcall(function() ShootRemote:FireServer("ShootGun", handle, origin, hitPos, hitPart, normal, ts) end)
+                local remote = tool:FindFirstChild("RemoteEvent")
+                if remote then pcall(function() remote:FireServer("Shoot") end) end
+            elseif ShootLayout == "12arg" then
+                local cam = Camera
+                local viewData = { cam.CFrame.Position, cam.CFrame.Position + cam.CFrame.LookVector * 0.5, cam.CFrame.LookVector, target.pos }
+                pcall(function()
+                    ShootRemote:FireServer("ShootGun", handle, origin, nil, hitPos, hitPart, normal, range, damage, target.pos, target.part, viewData)
+                end)
+            elseif ShootLayout == "9arg" then
+                pcall(function()
+                    ShootRemote:FireServer("ShootGun", handle, origin, nil, hitPos, hitPart, normal, range, damage)
+                end)
+            else
+                local ts = workspace:GetServerTimeNow()
+                pcall(function() ShootRemote:FireServer("ShootGun", handle, origin, hitPos, hitPart, normal, ts) end)
+            end
+
+            if WB_CFG.debug then warn("[WB] wallbang ->", target.plr.Name, "| walls:", target.walls) end
+        end
+
+        local toolState = setmetatable({}, { __mode = "k" })
+        local hooked = setmetatable({}, { __mode = "k" })
+        local lastFireByTool = setmetatable({}, { __mode = "k" })
+
+        local function getCooldown(tool)
+            if tool:FindFirstChild("RemoteEvent") then return 1.2 end
+            local sc = tool:FindFirstChild("ShootingCooldown")
+            if sc and type(sc.Value) == "number" then return sc.Value + 0.03 end
+            return 0.15
+        end
+        local function canFire(tool) return tick() - (lastFireByTool[tool] or 0) >= getCooldown(tool) end
+
+        local function disableClientActivated(tool)
+            local state = toolState[tool]
+            if not state then state = { disabled = {}, ownConn = nil }; toolState[tool] = state end
+            if state.ownConn then return end
+            pcall(function()
+                if getconnections then
+                    for _, conn in ipairs(getconnections(tool.Activated)) do
+                        if conn.Disable and conn.Enable then conn:Disable(); table.insert(state.disabled, conn) end
+                    end
+                end
+            end)
+            state.ownConn = tool.Activated:Connect(function()
+                if not WB_CFG.enabled then return end
+                if not LP.Character or tool.Parent ~= LP.Character then return end
+                if not canFire(tool) then return end
+                local range = (tool:FindFirstChild("Range") and tool.Range.Value) or 250
+                local target = findTargetBehindWalls(range)
+                if not target then
+                    if WB_CFG.debug then warn("[WB] no target behind walls") end
+                    return
+                end
+                lastFireByTool[tool] = tick()
+                fireWallbang(tool, target)
+            end)
+        end
+
+        local function enableClientActivated(tool)
+            local state = toolState[tool]
+            if not state then return end
+            if state.ownConn then pcall(function() state.ownConn:Disconnect() end); state.ownConn = nil end
+            for _, conn in ipairs(state.disabled) do pcall(function() conn:Enable() end) end
+            state.disabled = {}
+        end
+
+        local function setupTool(tool)
+            if not tool:IsA("Tool") or hooked[tool] then return end
+            if not tool:FindFirstChild("Handle") then return end
+            hooked[tool] = true
+            task.wait(0.15)
+            if WB_CFG.enabled then disableClientActivated(tool) end
+        end
+
+        local function setupChar(char)
+            for _, c in ipairs(char:GetChildren()) do setupTool(c) end
+            char.ChildAdded:Connect(setupTool)
+        end
+        if LP.Character then setupChar(LP.Character) end
+        LP.CharacterAdded:Connect(function(c) task.wait(0.3); setupChar(c) end)
+
+        function Wallbang.setEnabled(on)
+            WB_CFG.enabled = on
+            if on then
+                for tool in pairs(hooked) do
+                    if tool and tool.Parent then disableClientActivated(tool) end
+                end
+            else
+                for tool in pairs(toolState) do
+                    if tool and tool.Parent then enableClientActivated(tool) end
+                end
+            end
+        end
+        function Wallbang.isEnabled() return WB_CFG.enabled end
+        function Wallbang.setDebug(on) WB_CFG.debug = on end
+
+        warn("[Wallbang] core loaded | remote:", ShootRemote.Name, "| layout:", ShootLayout)
+    else
+        warn("[Wallbang] no shoot remote found")
+    end
+
+    getgenv().Wallbang = Wallbang
+end)()
+
 buildSilentAim()   -- first of everything, before any other feature or script touches the gun module
 askDevice(function()
 	runSpinner(function() buildHub() end)
@@ -18344,6 +18560,12 @@ local function buildHub()
 	addToggle(pHvh, "1tap  (kinda?? I tried my best)", "oneTap", "sends extra shot packets whenever your gun registers a hit, so one tap lands like several. it finds the gun module and remote on its own; if the game changed them it just won't hook.", function(v) if v then Move.oneTapCheck() end end, function(sp)
 		addSlider(sp, "Extra shots", "oneTapExtra", 1, 6, 1, "How many extra packets per hit.")
 	end)
+	addSection(pHvh, "Wallbang")
+	addToggle(pHvh, "Wallbang", "wallbang", "wallbang.", function(v)
+		if getgenv().Wallbang then
+	pcall(function() getgenv().Wallbang.setEnabled(v == true) end)
+end
+end)
 	addSection(pHvh, "Follow")
 	addToggle(pHvh, "Orbit", "orbit", "spins around whoever you picked in the player list (hit Orbit there). doesn't need a lock.", nil, function(sp)
 		addSlider(sp, "Radius", "orbitRadius", 2, 40, 1, "Distance you orbit at, in studs.")
@@ -18840,14 +19062,9 @@ local function buildHub()
 	local pMisc = addTab("MISC", "OTHER")
 	addSection(pMisc, "Bypass")
 	addToggle(pMisc, "ZHD bypasser", "zhdBypass", "zhd bypasser.", function(v)
-		if getgenv().__ZHD then
-			if v then
-				task.spawn(getgenv().__ZHD.enable)
-			else
-				getgenv().__ZHD.disable()
-			end
-		end
-	end)
+	getgenv().zhdBypassEnabled = v == true
+	if v and getgenv().zhdBypassEnable then pcall(getgenv().zhdBypassEnable) end
+end)
 	local songBoxes = {}
 	local previewHandle = nil
 	local function refreshSongBoxes()
@@ -19447,121 +19664,4 @@ buildSilentAim()   -- first of everything, before any other feature or script to
 askDevice(function()
 	runSpinner(function() buildHub() end)
 end)
--- =====================================================================
--- ZHD BYPASS BLOCK — auto-arms on load (Adonis/Zenith Syphon v3)
--- =====================================================================
-;(function()
-    local log = function(...) warn("[Syphon]", ...) end
-    local bypassArmed = false
-    local savedDetected = nil
-
-    local getType = typeof or type
-    local hasHookfunction = getType(hookfunction) == "function"
-    local hasNewcclosure  = getType(newcclosure) == "function"
-    local hasIshooked     = getType(isfunctionhooked) == "function"
-    local hasGetgc        = getType(getgc) == "function"
-    local rawgetFn = rawget
-    local debug_info = debug.info or (debug.getinfo and function(f, what)
-        local di = debug.getinfo(f, what)
-        if not di then return nil end
-        return di.source, di.currentline, di.name, di.nparams
-    end)
-
-    local function findDetected()
-        if not hasGetgc then return nil end
-        local ok, gc = pcall(getgc, true)
-        if not ok or not gc then return nil end
-        local n = #gc
-        local i = 1
-        while i <= n do
-            local v = gc[i]
-            if getType(v) == "table" then
-                local d = rawgetFn(v, "Detected")
-                if getType(d) == "function" then
-                    if rawgetFn(v, "Detectors") ~= nil
-                       and rawgetFn(v, "AddDetector") ~= nil then
-                        return d
-                    end
-                end
-            end
-            if i % 128 == 0 then task.wait(0.05) end
-            i += 1
-        end
-        return nil
-    end
-
-    local function enable()
-        if bypassArmed then return true end
-        if not (hasHookfunction and hasNewcclosure) then
-            log("hookfunction unavailable"); return false
-        end
-
-        local detected, attempt = nil, 0
-        while not detected and attempt < 40 do
-            attempt += 1
-            local ok, d = pcall(findDetected)
-            if ok and d then detected = d
-            else
-                if attempt % 5 == 0 then log("Detected not found, attempt", attempt) end
-                task.wait(2)
-            end
-        end
-        if not detected then log("Detected not found"); return false end
-
-        savedDetected = detected
-
-        local g_s, g_l, g_a, g_n
-        pcall(function() g_s, g_l, g_a, g_n = debug_info(detected, "slan") end)
-
-        if hasIshooked and isfunctionhooked(detected) then
-            bypassArmed = true
-            log("Detected already hooked")
-            return true
-        end
-
-        local noop = newcclosure(function() return true end)
-        if not pcall(hookfunction, detected, noop) then
-            log("hookfunction(Detected) failed")
-            return false
-        end
-
-        local transparent = true
-        pcall(function()
-            local s2, l2, a2, n2 = debug_info(detected, "slan")
-            transparent = (s2 == g_s and l2 == g_l and a2 == g_a and n2 == g_n)
-        end)
-
-        if not transparent then
-            log("non-transparent hookfunction — restoring")
-            pcall(restorefunction, detected)
-            savedDetected = nil
-            return false
-        end
-
-        bypassArmed = true
-        log("Adonis bypass armed | attempt=", attempt)
-        return true
-    end
-
-    local function disable()
-        if not bypassArmed then return end
-        if savedDetected then
-            pcall(restorefunction, savedDetected)
-        end
-        bypassArmed = false
-        savedDetected = nil
-        log("Adonis bypass disarmed")
-    end
-
-    local function isEnabled() return bypassArmed end
-
-    getgenv().__ZHD = {
-        enable = enable,
-        disable = disable,
-        isEnabled = isEnabled,
-    }
-
-    task.spawn(enable)
-    log("ZHD bypass block loaded — arming in background...")
-end)()
 print("[DARKEYE] v" .. VERSION .. " ready")
