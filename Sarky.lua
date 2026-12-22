@@ -19626,15 +19626,12 @@ local LIST_KEYS = { "AddDetector", "Detectors", "Detector", "AddCheck", "Checks"
 
 local function isDetectorTable(v)
     if type(v) ~= "table" then return nil end
-    local fn = nil
-    for _, k in ipairs(DETECTED_KEYS) do
-        local ok, f = pcall(rawget, v, k)
-        if ok and type(f) == "function" then fn = f break end
-    end
-    if not fn then return nil end
-    for _, k in ipairs(LIST_KEYS) do
-        local ok, f = pcall(rawget, v, k)
-        if ok and f ~= nil then return fn end
+    local d = rawget(v, "Detected")
+    if type(d) ~= "function" then return nil end
+    if rawget(v, "Kill") ~= nil or rawget(v, "Variables") ~= nil
+       or rawget(v, "AddDetector") ~= nil or rawget(v, "Detectors") ~= nil
+       or rawget(v, "Detector") ~= nil then
+        return d
     end
     return nil
 end
@@ -19673,7 +19670,6 @@ local function collectDetectedFns(deep)
 
     return found
 end
-
     local function hookDetectedList(fns)
         local count = 0
         local debug_info = debug.info or (debug.getinfo and function(f, what)
@@ -19722,37 +19718,17 @@ end
 
     local function setupMovementGuard()
     if State.watcherConn then State.watcherConn:Disconnect() end
-    local lastPos = nil
-    local lastPosTime = 0
-    State.watcherConn = RunService.Heartbeat:Connect(function(dt)
+    State.watcherConn = RunService.Heartbeat:Connect(function()
         if not State.enabled then return end
         local char = LP.Character
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if not hrp then lastPos = nil return end
-        local pos = hrp.Position
-        local now = tick()
-
-        local v = hrp.AssemblyLinearVelocity
-        if v.Magnitude > 220 then
-            pcall(function()
-                hrp.AssemblyLinearVelocity = v.Unit * 150
-            end)
-        end
-
-        if lastPos then
-            local d = (pos - lastPos).Magnitude
-            local expected = 60 * math.max(dt, 0.016) * 2
-            if d > math.max(expected, 40) and now - lastPosTime < 0.4 then
+        if hrp then
+            local v = hrp.AssemblyLinearVelocity
+            if v.Magnitude > 300 then
                 pcall(function()
-                    hrp.CFrame = CFrame.new(lastPos) * hrp.CFrame.Rotation
+                    hrp.AssemblyLinearVelocity = v.Unit * 180
                 end)
-            else
-                lastPos = pos
-                lastPosTime = now
             end
-        else
-            lastPos = pos
-            lastPosTime = now
         end
     end)
 end
