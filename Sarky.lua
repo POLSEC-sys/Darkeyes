@@ -19399,31 +19399,52 @@ end
 
     local function log(...) warn("[OneTap]", ...) end
 
-    -- ===== ADONIS DETECTED HOOK (auto on load) =====
+    -- ===== ADONIS DETECTED HOOK — transparent via debug.info spoof =====
     local function adonisBypass()
-        if not (getgc and hookfunction and newcclosure) then return false end
-        local detectedFn, killFn = nil, nil
-        for _, v in pairs(getgc(true)) do
-            if typeof(v) == "table" then
-                local d = rawget(v, "Detected")
-                if typeof(d) == "function" and not detectedFn then
-                    detectedFn = d
-                    pcall(hookfunction, d, newcclosure(function() return true end))
-                end
-                local k = rawget(v, "Kill")
-                if typeof(k) == "function" and (rawget(v, "Variables") and not killFn) then
-                    killFn = k
-                    pcall(hookfunction, k, function() end)
+        if not (getgc and hookfunction and getrenv and newcclosure) then return false end
+        local detectedFn, killFn
+        if getthreadidentity then pcall(getthreadidentity, 2) end
+
+        pcall(function()
+            for _, v in pairs(getgc(true)) do
+                if typeof(v) == "table" then
+                    local d = rawget(v, "Detected")
+                    local k = rawget(v, "Kill")
+                    if typeof(d) == "function" and not detectedFn then
+                        detectedFn = d
+                        hookfunction(d, function() return true end)
+                    end
+                    if typeof(k) == "function" and rawget(v, "Variables") and not killFn then
+                        killFn = k
+                        hookfunction(k, function() end)
+                    end
                 end
             end
+        end)
+
+        local renv = getrenv()
+        if renv and renv.debug and typeof(renv.debug.info) == "function" then
+            local oldInfo
+            oldInfo = hookfunction(
+                renv.debug.info,
+                newcclosure(function(f, ...)
+                    if detectedFn and f == detectedFn then
+                        return coroutine.yield(coroutine.running())
+                    end
+                    return oldInfo(f, ...)
+                end)
+            )
         end
-        return detectedFn ~= nil
+
+        if getthreadidentity then pcall(getthreadidentity, 7) end
+        return detectedFn ~= nil or killFn ~= nil
     end
 
     task.spawn(function()
         for attempt = 1, 20 do
-            if adonisBypass() then
-                log("Adonis Detected hooked (attempt " .. attempt .. ")")
+            local ok, result = pcall(adonisBypass)
+            if ok and result then
+                log("Adonis bypass armed (attempt " .. attempt .. ")")
                 break
             end
             task.wait(0.25)
@@ -19542,22 +19563,32 @@ end
             local ok, changed = pcall(rewrite, self, packet)
             if ok and changed then
                 if CFG.twice then
-    pcall(function() self.FireServer(self, unpack(packet, 1, packet.n)) end)
-end
-return self.FireServer(self, unpack(packet, 1, packet.n))
+                    pcall(function() self.FireServer(self, unpack(packet, 1, packet.n)) end)
+                end
+                return self.FireServer(self, unpack(packet, 1, packet.n))
             end
             if type(setnamecallmethod) == "function" then setnamecallmethod("FireServer") end
         end
         return previous(self, ...)
     end
 
-    previous = hookmetamethod(game, "__namecall",
-        newcclosure and newcclosure(onNamecall) or onNamecall)
+    -- namecall hook ONLY installed while 1tap is ON
+    local function installHook()
+        if previous then return end
+        previous = hookmetamethod(game, "__namecall",
+            newcclosure and newcclosure(onNamecall) or onNamecall)
+    end
+    local function removeHook()
+        if not previous then return end
+        pcall(function() hookmetamethod(game, "__namecall", previous) end)
+        previous = nil
+    end
 
     -- ===== API for Darkeye toggle =====
     env.OneTap = {
         setEnabled = function(on)
             CFG.enabled = on == true
+            if CFG.enabled then installHook() else removeHook() end
             log("1Tap " .. (CFG.enabled and "ON" or "OFF"))
         end,
         isEnabled = function() return CFG.enabled end,
@@ -19565,11 +19596,12 @@ return self.FireServer(self, unpack(packet, 1, packet.n))
     }
 
     env.__OneTapCleanup = function()
+        removeHook()
         env.OneTap = nil
         env.__OneTapCleanup = nil
     end
 
-    log("loaded — Adonis auto-arming, 1Tap waits for toggle")
+    log("loaded — Adonis transparent hook, namecall waits for toggle")
 end)()
 
 ;(function()
