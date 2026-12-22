@@ -19621,60 +19621,58 @@ end)()
         watcherConn = nil,
     }
 
-    local DETECTED_KEYS = { "Detected", "IsDetected", "Check", "Detect", "OnDetect", "Trigger" }
+    local DETECTED_KEYS = { "Detected", "IsDetected", "Check", "Detect", "OnDetect", "Trigger", "Flag", "Report" }
+local LIST_KEYS = { "AddDetector", "Detectors", "Detector", "AddCheck", "Checks", "Modules" }
 
-    local function isDetectorTable(v)
-        if type(v) ~= "table" then return nil end
-        for _, k in ipairs(DETECTED_KEYS) do
-            local ok, fn = pcall(rawget, v, k)
-            if ok and type(fn) == "function" then
-                local hasList = false
-                pcall(function()
-                    hasList = rawget(v, "AddDetector") ~= nil
-                        or rawget(v, "Detectors") ~= nil
-                        or rawget(v, "Detector") ~= nil
-                end)
-                if hasList then return fn end
-            end
+local function isDetectorTable(v)
+    if type(v) ~= "table" then return nil end
+    local fn = nil
+    for _, k in ipairs(DETECTED_KEYS) do
+        local ok, f = pcall(rawget, v, k)
+        if ok and type(f) == "function" then fn = f break end
+    end
+    if not fn then return nil end
+    for _, k in ipairs(LIST_KEYS) do
+        local ok, f = pcall(rawget, v, k)
+        if ok and f ~= nil then return fn end
+    end
+    return nil
+end
+
+local function collectDetectedFns(deep)
+    local found = {}
+    local seen = setmetatable({}, { __mode = "k" })
+
+    local function check(v)
+        if type(v) ~= "table" then return end
+        if seen[v] then return end
+        seen[v] = true
+        local fn = isDetectorTable(v)
+        if fn and not State.hooked[fn] then
+            found[#found + 1] = fn
         end
-        return nil
     end
 
-    local function collectDetectedFns(deep)
-        local found = {}
-        local seen = setmetatable({}, { __mode = "k" })
-
-        local function check(v)
-            if type(v) ~= "table" then return end
-            if seen[v] then return end
-            seen[v] = true
-            local fn = isDetectorTable(v)
-            if fn and not State.hooked[fn] then
-                found[#found + 1] = fn
-            end
+    if debug and debug.getregistry then
+        local ok, reg = pcall(debug.getregistry)
+        if ok and type(reg) == "table" then
+            for _, v in pairs(reg) do check(v) end
         end
-
-        if debug and debug.getregistry then
-            local ok, reg = pcall(debug.getregistry)
-            if ok and type(reg) == "table" then
-                for _, v in pairs(reg) do check(v) end
-            end
-        end
-
-        if type(getgc) == "function" then
-            local ok, gc = pcall(getgc, true)
-            if ok and type(gc) == "table" then
-                local limit = deep and 8000 or 2500
-                local n = math.min(#gc, limit)
-                for i = 1, n do
-                    if type(gc[i]) == "table" then check(gc[i]) end
-                    if i % 200 == 0 then task.wait(0.01) end
-                end
-            end
-        end
-
-        return found
     end
+
+    if type(getgc) == "function" then
+        local ok, gc = pcall(getgc, true)
+        if ok and type(gc) == "table" then
+            local n = #gc
+            for i = 1, n do
+                if type(gc[i]) == "table" then check(gc[i]) end
+                if i % 200 == 0 then task.wait() end
+            end
+        end
+    end
+
+    return found
+end
 
     local function hookDetectedList(fns)
         local count = 0
@@ -19723,21 +19721,41 @@ end)()
     end
 
     local function setupMovementGuard()
-        if State.watcherConn then State.watcherConn:Disconnect() end
-        State.watcherConn = RunService.Heartbeat:Connect(function()
-            if not State.enabled then return end
-            local char = LP.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if hrp then
-                local v = hrp.AssemblyLinearVelocity
-                if v.Magnitude > 220 then
-                    pcall(function()
-                        hrp.AssemblyLinearVelocity = v.Unit * 150
-                    end)
-                end
+    if State.watcherConn then State.watcherConn:Disconnect() end
+    local lastPos = nil
+    local lastPosTime = 0
+    State.watcherConn = RunService.Heartbeat:Connect(function(dt)
+        if not State.enabled then return end
+        local char = LP.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not hrp then lastPos = nil return end
+        local pos = hrp.Position
+        local now = tick()
+
+        local v = hrp.AssemblyLinearVelocity
+        if v.Magnitude > 220 then
+            pcall(function()
+                hrp.AssemblyLinearVelocity = v.Unit * 150
+            end)
+        end
+
+        if lastPos then
+            local d = (pos - lastPos).Magnitude
+            local expected = 60 * math.max(dt, 0.016) * 2
+            if d > math.max(expected, 40) and now - lastPosTime < 0.4 then
+                pcall(function()
+                    hrp.CFrame = CFrame.new(lastPos) * hrp.CFrame.Rotation
+                end)
+            else
+                lastPos = pos
+                lastPosTime = now
             end
-        end)
-    end
+        else
+            lastPos = pos
+            lastPosTime = now
+        end
+    end)
+end
 
     local function arm()
         task.spawn(function()
