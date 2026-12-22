@@ -19542,9 +19542,9 @@ end
             local ok, changed = pcall(rewrite, self, packet)
             if ok and changed then
                 if CFG.twice then
-                    pcall(function() self:FireServer(unpack(packet, 1, packet.n)) end)
-                end
-                return self:FireServer(unpack(packet, 1, packet.n))
+    pcall(function() self.FireServer(self, unpack(packet, 1, packet.n)) end)
+end
+return self.FireServer(self, unpack(packet, 1, packet.n))
             end
             if type(setnamecallmethod) == "function" then setnamecallmethod("FireServer") end
         end
