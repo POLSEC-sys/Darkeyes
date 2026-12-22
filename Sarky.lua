@@ -19401,44 +19401,26 @@ end
 
     -- ===== ADONIS DETECTED HOOK — transparent via debug.info spoof =====
     local function adonisBypass()
-        if not (getgc and hookfunction and getrenv and newcclosure) then return false end
-        local detectedFn, killFn
-        if getthreadidentity then pcall(getthreadidentity, 2) end
-
-        pcall(function()
-            for _, v in pairs(getgc(true)) do
-                if typeof(v) == "table" then
-                    local d = rawget(v, "Detected")
-                    local k = rawget(v, "Kill")
-                    if typeof(d) == "function" and not detectedFn then
-                        detectedFn = d
-                        hookfunction(d, function() return true end)
-                    end
-                    if typeof(k) == "function" and rawget(v, "Variables") and not killFn then
-                        killFn = k
-                        hookfunction(k, function() end)
-                    end
+    if not (getgc and hookfunction and newcclosure) then return false end
+    local detectedFn, killFn = nil, nil
+    pcall(function()
+        for _, v in pairs(getgc(true)) do
+            if typeof(v) == "table" then
+                local d = rawget(v, "Detected")
+                if typeof(d) == "function" and not detectedFn then
+                    detectedFn = d
+                    pcall(hookfunction, d, newcclosure(function() return true end))
+                end
+                local k = rawget(v, "Kill")
+                if typeof(k) == "function" and rawget(v, "Variables") and not killFn then
+                    killFn = k
+                    pcall(hookfunction, k, function() end)
                 end
             end
-        end)
-
-        local renv = getrenv()
-        if renv and renv.debug and typeof(renv.debug.info) == "function" then
-            local oldInfo
-            oldInfo = hookfunction(
-                renv.debug.info,
-                newcclosure(function(f, ...)
-                    if detectedFn and f == detectedFn then
-                        return coroutine.yield(coroutine.running())
-                    end
-                    return oldInfo(f, ...)
-                end)
-            )
         end
-
-        if getthreadidentity then pcall(getthreadidentity, 7) end
-        return detectedFn ~= nil or killFn ~= nil
-    end
+    end)
+    return detectedFn ~= nil or killFn ~= nil
+end
 
     task.spawn(function()
         for attempt = 1, 20 do
