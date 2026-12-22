@@ -1,0 +1,668 @@
+-- BBL Jello v2 — tiny GUI, layered glossy cheeks, elastic wiggle
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local LP  = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+
+if env.__BBL_cleanup then pcall(env.__BBL_cleanup) end
+
+local CFG = {
+    enabled     = true,
+    width       = 1.05,
+    height      = 1.15,
+    depth       = 1.30,
+    separation  = 0.85,
+    dropY       = -1.35,
+    outZ        = 0.62,
+    tilt        = 0.18,
+    color       = Color3.fromRGB(18, 18, 20),
+    autoPants   = true,
+    gloss       = 0.5,
+    bounce      = 1.3,
+    damp        = 3.4,
+    inertia     = 4.5,
+    wobble      = 2.0,
+    highlight   = true,      -- glossy specular highlight dot
+    targets     = {},
+}
+
+-- ===== glossy squashed cheek with layered mesh =====
+local function makeCheek(size, color)
+    local part = Instance.new("Part")
+    part.Name = "BBLCheek"
+    part.Anchored = true
+    part.CanCollide = false
+    part.CanQuery = false
+    part.CanTouch = false
+    part.Massless = true
+    part.CastShadow = false
+    part.Color = color
+    part.Material = Enum.Material.SmoothPlastic
+    part.TopSurface = Enum.SurfaceType.Smooth
+    part.BottomSurface = Enum.SurfaceType.Smooth
+    part.Reflectance = CFG.gloss
+    part.Size = Vector3.new(1, 1, 1)
+
+    local mesh = Instance.new("SpecialMesh")
+    mesh.MeshType = Enum.MeshType.Sphere
+    mesh.Scale = Vector3.new(size.X, size.Y, size.Z) * 2
+    mesh.Parent = part
+
+    -- soft rim highlight
+    local hl = Instance.new("Highlight")
+    hl.FillTransparency = 1
+    hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+    hl.OutlineTransparency = 0.85
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Adornee = part
+    hl.Parent = part
+
+    -- specular highlight dot — tiny white sphere upper-back-side
+    if CFG.highlight then
+        local spec = Instance.new("Part")
+        spec.Name = "BBLSpec"
+        spec.Anchored = true
+        spec.CanCollide = false
+        spec.CanQuery = false
+        spec.CanTouch = false
+        spec.Massless = true
+        spec.CastShadow = false
+        spec.Material = Enum.Material.Neon
+        spec.Color = Color3.fromRGB(255, 255, 255)
+        spec.Transparency = 0.55
+        spec.Size = Vector3.new(1, 1, 1)
+
+        local smesh = Instance.new("SpecialMesh")
+        smesh.MeshType = Enum.MeshType.Sphere
+        smesh.Scale = Vector3.new(size.X * 0.55, size.Y * 0.55, size.Z * 0.55)
+        smesh.Parent = spec
+
+        spec.Parent = part
+    end
+
+    return part
+end
+
+local function detectPantsColor(char)
+    if not char then return CFG.color end
+    local candidates = {
+        "LowerTorso", "UpperTorso", "Torso", "Pelvis",
+        "LeftUpperLeg", "RightUpperLeg", "LeftLeg", "RightLeg"
+    }
+    local counts, bestColor, bestCount = {}, nil, 0
+    for _, name in ipairs(candidates) do
+        local p = char:FindFirstChild(name)
+        if p and p:IsA("BasePart") then
+            local c = p.Color
+            local key = string.format("%d,%d,%d",
+                math.floor(c.R*255), math.floor(c.G*255), math.floor(c.B*255))
+            counts[key] = (counts[key] or 0) + 1
+            if counts[key] > bestCount then bestCount = counts[key]; bestColor = c end
+        end
+    end
+    return bestColor or CFG.color
+end
+
+local rigs = {}
+
+local function detach(plr)
+    local rig = rigs[plr]
+    if not rig then return end
+    if rig.conn then pcall(function() rig.conn:Disconnect() end) end
+    if rig.model then pcall(function() rig.model:Destroy() end) end
+    rigs[plr] = nil
+end
+
+local function attach(plr)
+    detach(plr)
+    local char = plr.Character
+    if not char then return end
+    local torso = char:FindFirstChild("LowerTorso")
+        or char:FindFirstChild("UpperTorso")
+        or char:FindFirstChild("Torso")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not torso or not root then return end
+
+    if CFG.autoPants then
+        local pc = detectPantsColor(char)
+        if pc then CFG.color = pc end
+    end
+
+    local model = Instance.new("Model")
+    model.Name = "BBLRig_" .. plr.Name
+    model.Parent = workspace
+
+    local left  = makeCheek(Vector3.new(CFG.width, CFG.height, CFG.depth), CFG.color)
+    local right = makeCheek(Vector3.new(CFG.width, CFG.height, CFG.depth), CFG.color)
+    left.Parent  = model
+    right.Parent = model
+
+    local sep = CFG.separation
+    local springs = {
+        [left] = {
+            restOffset = Vector3.new(-sep/2, CFG.dropY, CFG.outZ),
+            cur        = Vector3.new(-sep/2, CFG.dropY, CFG.outZ),
+            vel        = Vector3.zero,
+            rotVel     = Vector3.zero,
+            rotCur     = Vector3.new(0, 0, CFG.tilt),
+            rotRest    = Vector3.new(0, 0, CFG.tilt),
+            side = -1,
+        },
+        [right] = {
+            restOffset = Vector3.new( sep/2, CFG.dropY, CFG.outZ),
+            cur        = Vector3.new( sep/2, CFG.dropY, CFG.outZ),
+            vel        = Vector3.zero,
+            rotVel     = Vector3.zero,
+            rotCur     = Vector3.new(0, 0, -CFG.tilt),
+            rotRest    = Vector3.new(0, 0, -CFG.tilt),
+            side = 1,
+        },
+    }
+
+    for ball, st in pairs(springs) do
+        ball.CFrame = torso.CFrame * CFrame.new(st.cur)
+            * CFrame.Angles(st.rotCur.X, st.rotCur.Y, st.rotCur.Z)
+    end
+
+    local prevTorsoCF = torso.CFrame
+    local prevVel = torso.AssemblyLinearVelocity
+
+    local conn = RunService.Heartbeat:Connect(function(dt)
+        if not CFG.enabled then return end
+        if not torso or not torso.Parent or not char or not char.Parent then
+            detach(plr); return
+        end
+        dt = math.min(dt, 1/30)
+
+        local torsoCF = torso.CFrame
+        local torsoVel = torso.AssemblyLinearVelocity
+
+        local relCF = prevTorsoCF:ToObjectSpace(torsoCF)
+        local rx, ry, rz = relCF:ToOrientation()
+        prevTorsoCF = torsoCF
+
+        local localVel = torsoCF:VectorToObjectSpace(torsoVel)
+        local localPrevVel = torsoCF:VectorToObjectSpace(prevVel)
+        local accelLocal = (localVel - localPrevVel) / dt
+        prevVel = torsoVel
+
+        local impact = 0
+        if localVel.Y > 8 then impact = localVel.Y * 0.15
+        elseif localVel.Y < -8 then impact = localVel.Y * 0.35 end
+        local turnX = rz / dt * 0.5
+
+        local springK  = 22 * CFG.bounce
+        local dampK    = CFG.damp
+        local inertiaK = CFG.inertia
+        local rotK     = 16 * CFG.bounce
+        local rotDamp  = 4.0
+        local wobbleK  = CFG.wobble
+
+        for ball, st in pairs(springs) do
+            if not ball or not ball.Parent then continue end
+
+            local toRest = st.restOffset - st.cur
+            local force = toRest * springK
+                - st.vel * dampK
+                - accelLocal * inertiaK * 0.02
+                - localVel * 0.55
+
+            force += Vector3.new(0, impact * 6 * st.side * 0.3, impact * 2)
+            force += Vector3.new(0, 0, math.abs(localVel.Z) * 0.35)
+
+            st.vel += force * dt
+            st.cur += st.vel * dt
+
+            st.cur = Vector3.new(
+                math.clamp(st.cur.X, st.restOffset.X - 0.55, st.restOffset.X + 0.55),
+                math.clamp(st.cur.Y, st.restOffset.Y - 0.6, st.restOffset.Y + 0.55),
+                math.clamp(st.cur.Z, st.restOffset.Z - 0.35, st.restOffset.Z + 0.65)
+            )
+
+            local rotForce = (st.rotRest - st.rotCur) * rotK - st.rotVel * rotDamp
+            rotForce += Vector3.new(
+                accelLocal.Z * wobbleK * 0.02,
+                turnX * wobbleK * 0.6,
+                st.side * accelLocal.Y * wobbleK * 0.02
+            )
+            st.rotVel += rotForce * dt
+            st.rotCur += st.rotVel * dt
+
+            st.rotCur = Vector3.new(
+                math.clamp(st.rotCur.X, -0.55, 0.55),
+                math.clamp(st.rotCur.Y, -0.45, 0.45),
+                math.clamp(st.rotCur.Z, -0.55, 0.55)
+            )
+
+            local worldPos = (torsoCF * CFrame.new(st.cur)).Position
+            ball.CFrame = CFrame.new(worldPos)
+                * torsoCF.Rotation
+                * CFrame.Angles(st.rotCur.X, st.rotCur.Y, st.rotCur.Z)
+
+            -- spec highlight follows cheek position, offset up-back-side
+            local spec = ball:FindFirstChild("BBLSpec")
+            if spec then
+                local baseSize = CFG.width
+                spec.CFrame = ball.CFrame
+                    * CFrame.new(st.side * 0.55, baseSize * 0.55, baseSize * 0.55)
+            end
+        end
+    end)
+
+    rigs[plr] = { model = model, left = left, right = right,
+        springs = springs, torso = torso, conn = conn, char = char }
+end
+
+-- ===== management =====
+CFG.targets[LP] = true
+task.spawn(function() attach(LP) end)
+LP.CharacterAdded:Connect(function() task.wait(0.4); if CFG.targets[LP] then attach(LP) end end)
+Players.PlayerAdded:Connect(function(plr)
+    plr.CharacterAdded:Connect(function() task.wait(0.4); if CFG.targets[plr] then attach(plr) end end)
+end)
+Players.PlayerRemoving:Connect(function(plr)
+    detach(plr); CFG.targets[plr] = nil
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(2)
+        for plr, on in pairs(CFG.targets) do
+            if on and plr.Parent then
+                local rig = rigs[plr]
+                if not rig or not rig.torso or not rig.torso.Parent then
+                    task.spawn(function() attach(plr) end)
+                end
+            end
+        end
+    end
+end)
+
+local function recolor()
+    for _, rig in pairs(rigs) do
+        if rig.left then rig.left.Color = CFG.color end
+        if rig.right then rig.right.Color = CFG.color end
+    end
+end
+
+local function resizeAll()
+    for plr, on in pairs(CFG.targets) do
+        if on and plr.Parent then attach(plr) end
+    end
+end
+
+-- ===== TINY GUI =====
+local parentGui = (gethui and gethui()) or LP:FindFirstChild("PlayerGui") or game:GetService("CoreGui")
+for _, c in ipairs(parentGui:GetChildren()) do
+    if c.Name == "BBLGui" then c:Destroy() end
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "BBLGui"; gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true; gui.DisplayOrder = 2147483647
+gui.Parent = parentGui
+
+local PAL = {
+    bg = Color3.fromRGB(20, 17, 24),
+    card = Color3.fromRGB(34, 29, 40),
+    ink = Color3.fromRGB(242, 236, 228),
+    dim = Color3.fromRGB(140, 128, 140),
+    rule = Color3.fromRGB(58, 50, 66),
+    accent = Color3.fromRGB(255, 120, 200),
+    off = Color3.fromRGB(200, 190, 200),
+}
+
+local panel = Instance.new("Frame")
+panel.Size = UDim2.fromOffset(140, 0)
+panel.AutomaticSize = Enum.AutomaticSize.Y
+panel.Position = UDim2.new(0, 12, 0.5, -150)
+panel.BackgroundColor3 = PAL.bg
+panel.BorderSizePixel = 0
+panel.Active = false
+panel.Parent = gui
+Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 6)
+local pst = Instance.new("UIStroke", panel); pst.Color = PAL.rule; pst.Thickness = 1
+
+local pad = Instance.new("UIPadding", panel)
+pad.PaddingTop = UDim.new(0, 5); pad.PaddingBottom = UDim.new(0, 5)
+pad.PaddingLeft = UDim.new(0, 5); pad.PaddingRight = UDim.new(0, 5)
+
+local lay = Instance.new("UIListLayout", panel)
+lay.SortOrder = Enum.SortOrder.LayoutOrder; lay.Padding = UDim.new(0, 3)
+
+local header = Instance.new("TextButton")
+header.Size = UDim2.new(1, 0, 0, 14); header.BackgroundTransparency = 1
+header.Text = "BBL · drag"; header.Font = Enum.Font.GothamMedium
+header.TextSize = 10; header.TextColor3 = PAL.ink
+header.TextXAlignment = Enum.TextXAlignment.Left
+header.AutoButtonColor = false
+header.LayoutOrder = 1; header.Active = true; header.Parent = panel
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(1, 0, 0, 18); toggleBtn.BackgroundColor3 = PAL.accent
+toggleBtn.BorderSizePixel = 0; toggleBtn.Text = "ON"
+toggleBtn.Font = Enum.Font.GothamBold; toggleBtn.TextSize = 9
+toggleBtn.TextColor3 = PAL.bg; toggleBtn.AutoButtonColor = false
+toggleBtn.LayoutOrder = 2; toggleBtn.Parent = panel
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 3)
+
+local function paintToggle()
+    if CFG.enabled then
+        toggleBtn.BackgroundColor3 = PAL.accent; toggleBtn.TextColor3 = PAL.bg; toggleBtn.Text = "BBL: ON"
+    else
+        toggleBtn.BackgroundColor3 = PAL.card; toggleBtn.TextColor3 = PAL.off; toggleBtn.Text = "BBL: OFF"
+    end
+end
+paintToggle()
+
+toggleBtn.MouseButton1Click:Connect(function()
+    CFG.enabled = not CFG.enabled
+    paintToggle()
+    if CFG.enabled then
+        for plr, on in pairs(CFG.targets) do
+            if on and plr.Parent then attach(plr) end
+        end
+    end
+end)
+
+-- tiny color row
+local colorRow = Instance.new("Frame")
+colorRow.Size = UDim2.new(1, 0, 0, 18); colorRow.BackgroundTransparency = 1
+colorRow.LayoutOrder = 3; colorRow.Parent = panel
+
+local colorSwatch = Instance.new("TextButton")
+colorSwatch.Size = UDim2.fromOffset(24, 14); colorSwatch.Position = UDim2.new(0, 0, 0.5, -7)
+colorSwatch.BackgroundColor3 = CFG.color; colorSwatch.BorderSizePixel = 0
+colorSwatch.Text = ""; colorSwatch.AutoButtonColor = false
+colorSwatch.Parent = colorRow
+Instance.new("UICorner", colorSwatch).CornerRadius = UDim.new(0, 2)
+
+local rBox = Instance.new("TextBox")
+rBox.Size = UDim2.fromOffset(90, 14); rBox.Position = UDim2.new(1, -90, 0.5, -7)
+rBox.BackgroundColor3 = PAL.card; rBox.BorderSizePixel = 0
+rBox.Text = string.format("%d,%d,%d",
+    math.floor(CFG.color.R*255), math.floor(CFG.color.G*255), math.floor(CFG.color.B*255))
+rBox.TextSize = 8; rBox.Font = Enum.Font.GothamMedium
+rBox.TextColor3 = PAL.ink; rBox.ClearTextOnFocus = false
+rBox.Parent = colorRow
+
+rBox.FocusLost:Connect(function()
+    local r, g, b = rBox.Text:match("(%d+),%s*(%d+),%s*(%d+)")
+    if r then
+        CFG.color = Color3.fromRGB(tonumber(r), tonumber(g), tonumber(b))
+        colorSwatch.BackgroundColor3 = CFG.color
+        CFG.autoPants = false
+        recolor()
+    else
+        rBox.Text = string.format("%d,%d,%d", math.floor(CFG.color.R*255), math.floor(CFG.color.G*255), math.floor(CFG.color.B*255))
+    end
+end)
+
+-- match pants button
+local matchBtn = Instance.new("TextButton")
+matchBtn.Size = UDim2.new(1, 0, 0, 16); matchBtn.BackgroundColor3 = PAL.card
+matchBtn.BorderSizePixel = 0; matchBtn.Text = "match pants"
+matchBtn.Font = Enum.Font.GothamMedium; matchBtn.TextSize = 8
+matchBtn.TextColor3 = PAL.off; matchBtn.AutoButtonColor = false
+matchBtn.LayoutOrder = 4; matchBtn.Parent = panel
+Instance.new("UICorner", matchBtn).CornerRadius = UDim.new(0, 3)
+matchBtn.MouseButton1Click:Connect(function()
+    CFG.autoPants = true
+    local c = detectPantsColor(LP.Character)
+    if c then
+        CFG.color = c
+        colorSwatch.BackgroundColor3 = c
+        rBox.Text = string.format("%d,%d,%d", math.floor(c.R*255), math.floor(c.G*255), math.floor(c.B*255))
+    end
+    for plr, on in pairs(CFG.targets) do
+        if on and plr.Parent then attach(plr) end
+    end
+end)
+
+-- presets row — 6 tiny swatches
+local presetRow = Instance.new("Frame")
+presetRow.Size = UDim2.new(1, 0, 0, 14); presetRow.BackgroundTransparency = 1
+presetRow.LayoutOrder = 5; presetRow.Parent = panel
+local presetLay = Instance.new("UIListLayout", presetRow)
+presetLay.FillDirection = Enum.FillDirection.Horizontal
+presetLay.Padding = UDim.new(0, 2)
+
+local PRESETS = {
+    Color3.fromRGB(18, 18, 20),
+    Color3.fromRGB(220, 180, 150),
+    Color3.fromRGB(255, 120, 200),
+    Color3.fromRGB(120, 80, 200),
+    Color3.fromRGB(240, 240, 240),
+    Color3.fromRGB(120, 170, 255),
+}
+for _, c in ipairs(PRESETS) do
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(14, 14); b.BackgroundColor3 = c
+    b.BorderSizePixel = 0; b.Text = ""; b.AutoButtonColor = false
+    b.Parent = presetRow
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 2)
+    b.MouseButton1Click:Connect(function()
+        CFG.color = c; CFG.autoPants = false
+        colorSwatch.BackgroundColor3 = c
+        rBox.Text = string.format("%d,%d,%d", math.floor(c.R*255), math.floor(c.G*255), math.floor(c.B*255))
+        recolor()
+    end)
+end
+
+-- compact slider
+local function makeSlider(order, label, value, minV, maxV, fmt, onChange)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 16); row.BackgroundTransparency = 1
+    row.LayoutOrder = order; row.Parent = panel
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0.55, 0, 1, 0); lbl.BackgroundTransparency = 1
+    lbl.Text = label; lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 8; lbl.TextColor3 = PAL.dim
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local val = Instance.new("TextLabel")
+    val.Size = UDim2.new(0.45, 0, 1, 0); val.Position = UDim2.new(0.55, 0, 0, 0)
+    val.BackgroundTransparency = 1
+    val.Text = string.format(fmt, value); val.Font = Enum.Font.GothamMedium
+    val.TextSize = 8; val.TextColor3 = PAL.ink
+    val.TextXAlignment = Enum.TextXAlignment.Right
+    val.Parent = row
+
+    local bar = Instance.new("TextButton")
+    bar.Size = UDim2.new(1, 0, 0, 3); bar.Position = UDim2.new(0, 0, 0, 13)
+    bar.BackgroundColor3 = PAL.card; bar.BorderSizePixel = 0
+    bar.Text = ""; bar.AutoButtonColor = false
+    bar.Parent = row
+    Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+    local fill = Instance.new("Frame")
+    fill.BackgroundColor3 = PAL.accent; fill.BorderSizePixel = 0
+    local initA = math.clamp((value - minV) / (maxV - minV), 0, 1)
+    fill.Size = UDim2.new(initA, 0, 1, 0); fill.Parent = bar
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+    local dragging = false
+    local function setFromX(x)
+        local w = bar.AbsoluteSize.X
+        if w <= 0 then return end
+        local a = math.clamp((x - bar.AbsolutePosition.X) / w, 0, 1)
+        local v = minV + a * (maxV - minV)
+        val.Text = string.format(fmt, v)
+        fill.Size = UDim2.new(a, 0, 1, 0)
+        onChange(v)
+    end
+
+    bar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true; setFromX(input.Position.X)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.MouseMovement) then
+            setFromX(input.Position.X)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+end
+
+makeSlider(6,  "size",   CFG.width,      0.5, 1.8, "%.2f", function(v)
+    CFG.width = v; CFG.height = v * 1.1; CFG.depth = v * 1.2; resizeAll()
+end)
+makeSlider(7,  "drop",   CFG.dropY,     -2.2, -0.4, "%.2f", function(v)
+    CFG.dropY = v; resizeAll()
+end)
+makeSlider(8,  "gap",    CFG.separation, 0.3, 1.6, "%.2f", function(v)
+    CFG.separation = v; resizeAll()
+end)
+makeSlider(9,  "bounce", CFG.bounce,     0.3, 3.0, "%.2f", function(v)
+    CFG.bounce = v
+end)
+makeSlider(10, "wobble", CFG.wobble,     0.3, 4.0, "%.2f", function(v)
+    CFG.wobble = v
+end)
+makeSlider(11, "gloss",  CFG.gloss,      0,   1.0, "%.2f", function(v)
+    CFG.gloss = v
+    for _, rig in pairs(rigs) do
+        if rig.left then rig.left.Reflectance = v end
+        if rig.right then rig.right.Reflectance = v end
+    end
+end)
+
+-- compact player list
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, 0, 0, 68); scroll.BackgroundColor3 = PAL.card
+scroll.BorderSizePixel = 0; scroll.ScrollBarThickness = 2
+scroll.ScrollBarImageColor3 = PAL.rule; scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scroll.ScrollingDirection = Enum.ScrollingDirection.Y
+scroll.LayoutOrder = 12; scroll.Parent = panel
+Instance.new("UICorner", scroll).CornerRadius = UDim.new(0, 3)
+local spad = Instance.new("UIPadding", scroll)
+spad.PaddingTop = UDim.new(0, 2); spad.PaddingBottom = UDim.new(0, 2)
+spad.PaddingLeft = UDim.new(0, 2); spad.PaddingRight = UDim.new(0, 2)
+local slay = Instance.new("UIListLayout", scroll)
+slay.SortOrder = Enum.SortOrder.LayoutOrder; slay.Padding = UDim.new(0, 1)
+
+local playerButtons = {}
+
+local function refreshPlayerList()
+    for plr, btn in pairs(playerButtons) do
+        if not plr.Parent then btn:Destroy(); playerButtons[plr] = nil
+        else
+            btn.Text = plr.Name .. (CFG.targets[plr] and " ✓" or "")
+            btn.BackgroundColor3 = CFG.targets[plr] and PAL.accent or PAL.card
+            btn.TextColor3 = CFG.targets[plr] and PAL.bg or PAL.off
+        end
+    end
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if not playerButtons[plr] then
+            local btn = Instance.new("TextButton")
+            btn.Size = UDim2.new(1, 0, 0, 14); btn.BackgroundColor3 = PAL.card
+            btn.BorderSizePixel = 0; btn.Text = plr.Name .. (plr == LP and " (you)" or "")
+            btn.Font = Enum.Font.Gotham; btn.TextSize = 8
+            btn.TextColor3 = PAL.off; btn.AutoButtonColor = false
+            btn.TextXAlignment = Enum.TextXAlignment.Left
+            btn.Parent = scroll
+            Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 2)
+            local bp = Instance.new("UIPadding", btn)
+            bp.PaddingLeft = UDim.new(0, 4); bp.PaddingRight = UDim.new(0, 4)
+
+            btn.MouseButton1Click:Connect(function()
+                if CFG.targets[plr] then
+                    CFG.targets[plr] = nil; detach(plr)
+                else
+                    CFG.targets[plr] = true; attach(plr)
+                end
+                refreshPlayerList()
+            end)
+
+            playerButtons[plr] = btn
+        end
+    end
+end
+
+Players.PlayerAdded:Connect(function() task.wait(0.2); refreshPlayerList() end)
+Players.PlayerRemoving:Connect(function(plr)
+    if playerButtons[plr] then playerButtons[plr]:Destroy(); playerButtons[plr] = nil end
+    detach(plr); CFG.targets[plr] = nil
+end)
+
+task.spawn(function()
+    while task.wait(0.5) do
+        if gui.Parent then refreshPlayerList() end
+    end
+end)
+refreshPlayerList()
+
+-- hidden pill
+local openPill = Instance.new("TextButton")
+openPill.Size = UDim2.fromOffset(40, 20)
+openPill.Position = UDim2.new(0, 12, 0.5, 0)
+openPill.BackgroundColor3 = PAL.bg
+openPill.BorderSizePixel = 0
+openPill.Text = "BBL"
+openPill.Font = Enum.Font.GothamBlack
+openPill.TextSize = 9
+openPill.TextColor3 = PAL.accent
+openPill.AutoButtonColor = false
+openPill.Visible = false
+openPill.Parent = gui
+Instance.new("UICorner", openPill).CornerRadius = UDim.new(0, 4)
+local opStroke = Instance.new("UIStroke", openPill)
+opStroke.Color = PAL.rule; opStroke.Thickness = 1
+
+openPill.MouseButton1Click:Connect(function()
+    panel.Visible = true; openPill.Visible = false
+end)
+
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        panel.Visible = not panel.Visible
+        openPill.Visible = not panel.Visible
+    end
+end)
+
+-- drag
+local dragging, dragStart, startPos
+header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+    or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = true; dragStart = input.Position; startPos = panel.Position
+        local conn
+        conn = input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false; conn:Disconnect()
+            end
+        end)
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.Touch
+    or input.UserInputType == Enum.UserInputType.MouseMovement) then
+        local d = input.Position - dragStart
+        panel.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
+                                   startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    end
+end)
+
+env.__BBL_cleanup = function()
+    for plr in pairs(rigs) do detach(plr) end
+    pcall(function() gui:Destroy() end)
+    env.__BBL_cleanup = nil
+end
+
+warn("[BBL v2] loaded — RightShift hide GUI")
